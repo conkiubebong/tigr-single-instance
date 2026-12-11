@@ -1,0 +1,21 @@
+{
+  "name": "tigr-single-instance",
+  "description": "Single-instance guard: ensure an app runs only once and forward args to the running instance.",
+  "imports": [
+    "single_instance"
+  ],
+  "verified_targets": [
+    "windows-x64"
+  ],
+  "latest": "v0.1.0",
+  "versions": {
+    "v0.1.0": {
+      "url": "https://github.com/conkiubebong/tigr-single-instance/releases/download/v0.1.0/tigr-single-instance-v0.1.0.zip",
+      "sha256": "",
+      "date": "2026-12-12",
+      "dependencies": {
+        "tigr-win32": "v0.1.0"
+      }
+    }
+  }
+}

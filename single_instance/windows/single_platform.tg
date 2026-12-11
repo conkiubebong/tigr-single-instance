@@ -1,0 +1,287 @@
+"""Windows single-instance backend: Named Mutex for the lock, Named Pipe for forwarding args.
+
+Lock  — CreateMutexW on "Global\\<app_id>"; GetLastError() == ERROR_ALREADY_EXISTS means a
+        second instance. The mutex handle is kept until release() is called, then closed.
+
+Pipe  — The first instance creates a named pipe "\\\\.\\pipe\\<app_id>" with FILE_FLAG_OVERLAPPED
+        and waits for clients using an event-based ConnectNamedPipe so recv() can honour the
+        timeout. A second instance opens the pipe as a client and writes its data, then closes.
+
+Error codes from win32.errors are used throughout. Callers check return values; nothing here
+raises unless stated.
+"""
+
+import mem
+from win32.errors import last_error, clear_last_error, ERROR_ALREADY_EXISTS, ERROR_SUCCESS
+from win32.text import wide, from_block
+
+# ------------------------------------------------------------------ kernel32 externs ---
+
+@extern("C", dll="kernel32.dll")
+def CreateMutexW(security: int, initial_owner: u32, name: list[u16]) -> int:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def ReleaseMutex(handle: int) -> u32:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def CloseHandle(h: int) -> u32:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def CreateNamedPipeW(name: list[u16], open_mode: u32, pipe_mode: u32, max_instances: u32,
+                     out_buf: u32, in_buf: u32, default_timeout: u32, security: int) -> int:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def ConnectNamedPipe(pipe: int, overlapped: int) -> i32:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def DisconnectNamedPipe(pipe: int) -> i32:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def CreateFileW(name: list[u16], access: u32, share: u32, sec: int,
+                disp: u32, flags: u32, templ: int) -> int:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def WriteFile(h: int, buf: list[u8], n: u32, written: list[u32], ov: int) -> i32:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def ReadFile(file: int, buffer: list[u8], count: u32, read_count: list[u32], overlapped: int) -> u32:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def WaitForSingleObject(handle: int, timeout: u32) -> u32:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def CreateEventW(security: int, manual_reset: i32, initial_state: i32, name: int) -> int:
+    pass
+
+@extern("C", dll="kernel32.dll")
+def GetOverlappedResult(file: int, overlapped: int, bytes_transferred: list[u32], wait: i32) -> i32:
+    pass
+
+# ------------------------------------------------------------------ constants ---
+
+INVALID_HANDLE: int = -1
+# Pipe open modes
+PIPE_ACCESS_INBOUND: int = 1
+FILE_FLAG_OVERLAPPED: int = 1073741824
+# Pipe type/mode
+PIPE_TYPE_BYTE: int = 0
+PIPE_READMODE_BYTE: int = 0
+PIPE_WAIT: int = 0
+PIPE_UNLIMITED_INSTANCES: int = 255
+# File access
+GENERIC_WRITE: int = 1073741824
+OPEN_EXISTING: int = 3
+# Wait results
+WAIT_OBJECT_0: int = 0
+WAIT_TIMEOUT_CODE: int = 258
+# Error codes
+ERROR_IO_PENDING: int = 997
+ERROR_PIPE_CONNECTED: int = 535
+# Misc
+PIPE_BUF: int = 65536
+# OVERLAPPED structure size on x64: 32 bytes
+# offset 0: Internal (8), offset 8: InternalHigh (8), offset 16: Offset+OffsetHigh (8), offset 24: hEvent (8)
+OVERLAPPED_SIZE: int = 32
+OVERLAPPED_HEVENT: int = 24
+
+# ------------------------------------------------------------------ module state ---
+
+_mutex_handle: list[int] = [INVALID_HANDLE]
+_pipe_handle: list[int] = [INVALID_HANDLE]
+_pipe_event: list[int] = [INVALID_HANDLE]
+
+# ------------------------------------------------------------------ helpers ---
+
+def _mutex_name(app_id: str) -> list[u16]:
+    """UTF-16 name for the global mutex."""
+    return wide("Global\\" + app_id)
+
+def _pipe_path(app_id: str) -> str:
+    """The Windows named pipe path string without invalid escapes."""
+    sep: str = chr(92)
+    return sep + sep + "." + sep + "pipe" + sep + app_id
+
+# ------------------------------------------------------------------ public backend ---
+
+def acquire(app_id: str) -> bool:
+    """Try to become the single instance.
+
+    Creates a named mutex "Global\\<app_id>". Returns True when this process is the first
+    owner. Returns False when another instance already holds the mutex. Stores the handle
+    in module state; call release() when the app exits.
+
+    Also creates the overlapped server pipe so recv() can be called by the first instance.
+    """
+    name: list[u16] = _mutex_name(app_id)
+    clear_last_error()
+    h: int = CreateMutexW(0, u32(1), name)
+    err: int = last_error()
+    if h == INVALID_HANDLE or h == 0:
+        return False
+    if err == ERROR_ALREADY_EXISTS:
+        CloseHandle(h)
+        return False
+    _mutex_handle[0] = h
+
+    # Create the overlapped inbound pipe.
+    ppath: str = _pipe_path(app_id)
+    pname: list[u16] = wide(ppath)
+    # FILE_FLAG_OVERLAPPED | PIPE_ACCESS_INBOUND = 0x40000001
+    ph: int = CreateNamedPipeW(
+        pname,
+        u32(FILE_FLAG_OVERLAPPED | PIPE_ACCESS_INBOUND),
+        u32(PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT),
+        u32(PIPE_UNLIMITED_INSTANCES),
+        u32(PIPE_BUF),
+        u32(PIPE_BUF),
+        u32(0),
+        0
+    )
+    if ph != INVALID_HANDLE and ph != 0:
+        _pipe_handle[0] = ph
+        # Create the event used in OVERLAPPED for ConnectNamedPipe.
+        ev: int = CreateEventW(0, i32(1), i32(0), 0)
+        if ev != 0 and ev != INVALID_HANDLE:
+            _pipe_event[0] = ev
+    return True
+
+
+def release() -> None:
+    """Release the mutex and close the pipe server handle."""
+    h: int = _mutex_handle[0]
+    if h != INVALID_HANDLE and h != 0:
+        ReleaseMutex(h)
+        CloseHandle(h)
+        _mutex_handle[0] = INVALID_HANDLE
+
+    ph: int = _pipe_handle[0]
+    if ph != INVALID_HANDLE and ph != 0:
+        DisconnectNamedPipe(ph)
+        CloseHandle(ph)
+        _pipe_handle[0] = INVALID_HANDLE
+
+    ev: int = _pipe_event[0]
+    if ev != INVALID_HANDLE and ev != 0:
+        CloseHandle(ev)
+        _pipe_event[0] = INVALID_HANDLE
+
+
+def send(app_id: str, data: str) -> bool:
+    """Write `data` to the first instance via the named pipe.
+
+    Opens the pipe as a client, writes all bytes, then closes. Returns True on success.
+    This should only be called when acquire() returned False (i.e. another instance exists).
+    """
+    ppath: str = _pipe_path(app_id)
+    pname: list[u16] = wide(ppath)
+    h: int = CreateFileW(pname, u32(GENERIC_WRITE), u32(0), 0, u32(OPEN_EXISTING), u32(0), 0)
+    if h == INVALID_HANDLE or h == 0:
+        return False
+
+    raw: list[u8] = data.encode_utf8z()
+    # Exclude the NUL terminator added by encode_utf8z.
+    n: int = len(raw) - 1
+    if n <= 0:
+        CloseHandle(h)
+        return True
+
+    done: list[u32] = [u32(0)]
+    ok: i32 = WriteFile(h, raw, u32(n), done, 0)
+    CloseHandle(h)
+    return int(ok) != 0 and int(done[0]) == n
+
+
+def recv(timeout_ms: i64) -> str:
+    """Block until data arrives on the server pipe, or until `timeout_ms` elapses.
+
+    Uses overlapped ConnectNamedPipe + WaitForSingleObject so the timeout is honoured.
+    Returns the received string, or "" on timeout or error. Only meaningful when
+    this process is the first instance and acquire() returned True.
+    """
+    ph: int = _pipe_handle[0]
+    ev: int = _pipe_event[0]
+    if ph == INVALID_HANDLE or ph == 0 or ev == INVALID_HANDLE or ev == 0:
+        return ""
+
+    # Build an OVERLAPPED struct with hEvent set.
+    ov: int = mem.alloc(OVERLAPPED_SIZE)
+    mem.write_i64(ov, 0)
+    mem.write_i64(ov + 8, 0)
+    mem.write_i64(ov + 16, 0)
+    mem.write_i64(ov + OVERLAPPED_HEVENT, ev)
+
+    ok: i32 = ConnectNamedPipe(ph, ov)
+    err: int = last_error()
+
+    connected: bool = False
+    if int(ok) != 0:
+        # Synchronous connect (client was already waiting).
+        connected = True
+    elif err == ERROR_PIPE_CONNECTED:
+        # Client connected between CreateNamedPipe and ConnectNamedPipe.
+        connected = True
+    elif err == ERROR_IO_PENDING:
+        # Async: wait up to timeout_ms.
+        wait_ms: int = int(timeout_ms)
+        if wait_ms < 0:
+            wait_ms = 4294967295  # INFINITE
+        result: u32 = WaitForSingleObject(ev, u32(wait_ms))
+        if int(result) == WAIT_OBJECT_0:
+            transferred: list[u32] = [u32(0)]
+            if int(GetOverlappedResult(ph, ov, transferred, i32(0))) != 0:
+                connected = True
+
+    mem.free(ov)
+
+    if not connected:
+        return ""
+
+    # Read the data the client wrote.
+    buf: list[u8] = []
+    buf.resize(PIPE_BUF)
+    read: list[u32] = [u32(0)]
+    r: u32 = ReadFile(ph, buf, u32(PIPE_BUF), read, 0)
+    n: int = int(read[0])
+    DisconnectNamedPipe(ph)
+
+    if int(r) == 0 or n == 0:
+        return ""
+
+    # Decode the UTF-8 bytes from the list[u8].
+    chars: list[str] = []
+    i: int = 0
+    while i < n:
+        b: int = int(buf[i])
+        cp: int = 0
+        extra: int = 0
+        if b < 128:
+            cp = b
+            extra = 0
+        elif b < 224:
+            cp = b & 31
+            extra = 1
+        elif b < 240:
+            cp = b & 15
+            extra = 2
+        else:
+            cp = b & 7
+            extra = 3
+        j: int = 0
+        while j < extra and i + 1 + j < n:
+            cp = (cp << 6) | (int(buf[i + 1 + j]) & 63)
+            j += 1
+        i += 1 + extra
+        if cp >= 55296 and cp < 57344:
+            cp = 65533
+        chars.append(chr(cp))
+    return "".join(chars)

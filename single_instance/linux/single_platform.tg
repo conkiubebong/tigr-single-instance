@@ -1,0 +1,246 @@
+"""Linux single-instance backend: flock(2) on a PID file, UNIX domain socket for args.
+
+Lock  — open/create "/tmp/<app_id>.lock", then flock(fd, LOCK_EX | LOCK_NB). If EWOULDBLOCK
+        is returned another instance holds the lock.
+
+Pipe  — The first instance creates a UNIX abstract-namespace socket "@<app_id>" and listens.
+        A second instance connects, writes its data, then closes.
+"""
+
+import mem
+
+# ------------------------------------------------------------------ libc externs ---
+
+@extern("C", dll="libc.so.6")
+def open(path: list[u8], flags: i32, mode: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def close(fd: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def flock(fd: i32, operation: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def socket(domain: i32, sock_type: i32, protocol: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def bind(sockfd: i32, addr: int, addrlen: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def listen(sockfd: i32, backlog: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def accept(sockfd: i32, addr: int, addrlen: int) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def connect(sockfd: i32, addr: int, addrlen: i32) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def write(fd: i32, buf: int, count: int) -> int:
+    pass
+
+@extern("C", dll="libc.so.6")
+def read(fd: i32, buf: int, count: int) -> int:
+    pass
+
+@extern("C", dll="libc.so.6")
+def __errno_location() -> int:
+    pass
+
+# ------------------------------------------------------------------ constants ---
+
+O_CREAT: int = 64
+O_RDWR: int = 2
+LOCK_EX: int = 2
+LOCK_NB: int = 4
+EWOULDBLOCK: int = 11
+AF_UNIX: int = 1
+SOCK_STREAM: int = 1
+SOCK_NONBLOCK: int = 2048
+INVALID_FD: int = -1
+SOCK_BUF: int = 65536
+
+# ------------------------------------------------------------------ module state ---
+
+_lock_fd: list[int] = [INVALID_FD]
+_srv_fd: list[int] = [INVALID_FD]
+
+# ------------------------------------------------------------------ helpers ---
+
+def _errno() -> int:
+    """Read errno from the C runtime."""
+    p: int = __errno_location()
+    return mem.read_i32(p)
+
+
+def _lock_path(app_id: str) -> list[u8]:
+    """UTF-8 NUL-terminated path for the lock file."""
+    s: str = "/tmp/" + app_id + ".lock"
+    return s.encode_utf8z()
+
+
+def _make_sockaddr(app_id: str) -> int:
+    """Build a sockaddr_un for the abstract-namespace socket "@<app_id>".
+
+    Abstract namespace: first byte of sun_path is NUL, rest is the name.
+    sockaddr_un layout: sa_family (2 bytes u16) + sun_path (108 bytes).
+    Returns a malloc'd block; caller must free with mem.free.
+    """
+    name: str = app_id
+    encoded: list[u8] = name.encode_utf8z()
+    # max 107 chars (leave room for the leading NUL)
+    path_len: int = len(encoded) - 1  # exclude NUL terminator
+    if path_len > 107:
+        path_len = 107
+    block: int = mem.alloc(110)
+    mem.write_u16(block, 1)  # AF_UNIX = 1
+    mem.write_u8(block + 2, 0)  # abstract namespace: leading NUL
+    i: int = 0
+    while i < path_len:
+        mem.write_u8(block + 3 + i, int(encoded[i]))
+        i += 1
+    return block
+
+
+# ------------------------------------------------------------------ public backend ---
+
+def acquire(app_id: str) -> bool:
+    """Try to become the single instance using flock on a lock file.
+
+    Returns True when this process acquires the lock (first instance).
+    Returns False when the lock is already held.
+    """
+    path: list[u8] = _lock_path(app_id)
+    fd: i32 = open(path, i32(O_CREAT | O_RDWR), i32(0o600))
+    if int(fd) < 0:
+        return False
+    result: i32 = flock(fd, i32(LOCK_EX | LOCK_NB))
+    if int(result) < 0:
+        close(fd)
+        return False
+    _lock_fd[0] = int(fd)
+
+    # Create the UNIX domain socket server.
+    sfd: i32 = socket(i32(AF_UNIX), i32(SOCK_STREAM), i32(0))
+    if int(sfd) >= 0:
+        addr: int = _make_sockaddr(app_id)
+        # 2 (sa_family) + 1 (leading NUL) + name length
+        name_encoded: list[u8] = app_id.encode_utf8z()
+        addrlen: int = 3 + len(name_encoded) - 1
+        ok: i32 = bind(sfd, addr, i32(addrlen))
+        mem.free(addr)
+        if int(ok) == 0:
+            listen(sfd, i32(5))
+            _srv_fd[0] = int(sfd)
+        else:
+            close(sfd)
+    return True
+
+
+def release() -> None:
+    """Release the flock and close the socket."""
+    fd: int = _lock_fd[0]
+    if fd != INVALID_FD:
+        close(i32(fd))
+        _lock_fd[0] = INVALID_FD
+
+    sfd: int = _srv_fd[0]
+    if sfd != INVALID_FD:
+        close(i32(sfd))
+        _srv_fd[0] = INVALID_FD
+
+
+def send(app_id: str, data: str) -> bool:
+    """Connect to the first instance's socket and write `data`.
+
+    Returns True on success. Only call when acquire() returned False.
+    """
+    sfd: i32 = socket(i32(AF_UNIX), i32(SOCK_STREAM), i32(0))
+    if int(sfd) < 0:
+        return False
+
+    addr: int = _make_sockaddr(app_id)
+    name_encoded: list[u8] = app_id.encode_utf8z()
+    addrlen: int = 3 + len(name_encoded) - 1
+    ok: i32 = connect(sfd, addr, i32(addrlen))
+    mem.free(addr)
+    if int(ok) < 0:
+        close(sfd)
+        return False
+
+    raw: list[u8] = data.encode_utf8z()
+    n: int = len(raw) - 1  # exclude NUL
+    if n <= 0:
+        close(sfd)
+        return True
+
+    block: int = mem.alloc(n)
+    i: int = 0
+    while i < n:
+        mem.write_u8(block + i, int(raw[i]))
+        i += 1
+    written: int = write(sfd, block, n)
+    mem.free(block)
+    close(sfd)
+    return written == n
+
+
+def recv(timeout_ms: i64) -> str:
+    """Accept one connection from a client and return the data as a string.
+
+    Returns "" on error or when no data arrives. Only call from the first instance.
+    """
+    sfd: int = _srv_fd[0]
+    if sfd == INVALID_FD:
+        return ""
+
+    # accept() blocks until a client connects (synchronous, no timeout support here).
+    client: i32 = accept(i32(sfd), 0, 0)
+    if int(client) < 0:
+        return ""
+
+    block: int = mem.alloc(SOCK_BUF)
+    n: int = read(client, block, SOCK_BUF)
+    close(client)
+
+    if n <= 0:
+        mem.free(block)
+        return ""
+
+    # Decode UTF-8 from the memory block.
+    chars: list[str] = []
+    i: int = 0
+    while i < n:
+        b: int = mem.read_u8(block + i)
+        cp: int = 0
+        extra: int = 0
+        if b < 128:
+            cp = b
+            extra = 0
+        elif b < 224:
+            cp = b & 31
+            extra = 1
+        elif b < 240:
+            cp = b & 15
+            extra = 2
+        else:
+            cp = b & 7
+            extra = 3
+        j: int = 0
+        while j < extra and i + 1 + j < n:
+            cp = (cp << 6) | (mem.read_u8(block + i + 1 + j) & 63)
+            j += 1
+        i += 1 + extra
+        if cp >= 55296 and cp < 57344:
+            cp = 65533
+        chars.append(chr(cp))
+    mem.free(block)
+    return "".join(chars)

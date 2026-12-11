@@ -1,0 +1,83 @@
+"""tigr-single-instance: ensure an application runs only once and forward arguments.
+
+Ported from the `single-instance` Rust crate (MIT, https://github.com/WLBF/single-instance).
+Platform backends (resolved by DaoMai from the windows/ or linux/ shim directory):
+  - Windows x64: Named Mutex (kernel32) for the lock + Named Pipe for forwarding.
+  - Linux x64:   flock(2) on a PID file for the lock + UNIX domain socket for forwarding.
+
+Typical usage
+-------------
+
+    import single_instance
+
+    if not single_instance.acquire("my-app"):
+        # Another instance is running — forward the command-line args and exit.
+        import sys
+        single_instance.send("my-app", " ".join(sys.argv[1:]))
+        return
+
+    # This is the first (and only) instance.
+    # Optionally wait for forwarded args in a background thread.
+    # ...
+    single_instance.release()
+
+API
+---
+
+    acquire(app_id)       -> bool   # True  = we are the first instance
+    release()             -> None   # release the lock and IPC resources
+    send(app_id, data)    -> bool   # forward data to the running instance
+    recv(timeout_ms)      -> str    # receive forwarded data (first instance only)
+"""
+
+# single_platform is resolved from windows/single_platform.tg or linux/single_platform.tg
+# by DaoMai based on the build target, following the same shim pattern as tigr-anything.
+from single_platform import (
+    acquire as _acquire,
+    release as _release,
+    send as _send,
+    recv as _recv,
+)
+
+VERSION: str = "0.1.0"
+
+
+def acquire(app_id: str) -> bool:
+    """Try to become the single instance for `app_id`.
+
+    Returns True when this process is the first owner of the lock. Returns False when
+    another process already holds it. The lock is kept until `release()` is called.
+
+    `app_id` should be a stable, filesystem-safe ASCII string such as "my-company-my-app".
+    On Windows it becomes the name of a Global mutex and a named pipe.
+    On Linux it becomes the name of a lock file under /tmp and an abstract-namespace socket.
+    """
+    return _acquire(app_id)
+
+
+def release() -> None:
+    """Release the single-instance lock and all IPC resources.
+
+    Safe to call even when `acquire` was never called or returned False.
+    """
+    _release()
+
+
+def send(app_id: str, data: str) -> bool:
+    """Send `data` to the running first instance of `app_id`.
+
+    Returns True when the data was delivered. Typically called right before
+    the second instance exits, to forward its command-line arguments.
+    Only meaningful when `acquire` returned False for the same `app_id`.
+    """
+    return _send(app_id, data)
+
+
+def recv(timeout_ms: i64) -> str:
+    """Receive data forwarded by a second instance.
+
+    Blocks for up to `timeout_ms` milliseconds. Pass -1 to wait indefinitely.
+    Returns the received string, or "" on timeout or error.
+    Only meaningful in the first instance (after `acquire` returned True).
+    """
+    return _recv(timeout_ms)
