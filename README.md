@@ -1,6 +1,8 @@
 # tigr-single-instance
 
-Ensure only one instance of an application runs at a time, and forward command-line arguments from later instances to the running one. Windows (named mutex + named pipe) and Linux (flock + UNIX domain socket). Port of the `single-instance` Rust crate.
+Keep only one instance of an application running, and forward data (for example command-line arguments) from a later instance to the first one. Windows x64 uses a named mutex and a named pipe; Linux x64 uses `flock` and a UNIX socket. Port of the `single-instance` Rust crate.
+
+Read [the platform notes](single_instance/docs/platforms.md) before relying on forwarding: the two platforms behave differently.
 
 ## Install
 
@@ -8,50 +10,38 @@ Ensure only one instance of an application runs at a time, and forward command-l
 daomai install tigr-single-instance
 ```
 
+This command currently fails: the v0.1.0 release has no downloadable package. Until it does, clone this repository (and `tigr-win32` for Windows) and point `--path` at it, as shown in [Getting started](single_instance/docs/README.md#running-a-program).
+
 ## Quick start
 
 ```tigr
 import single_instance
 import sys
 
-if not single_instance.acquire("my-company-my-app"):
-    # Another instance is running — forward args and exit.
-    single_instance.send("my-company-my-app", " ".join(sys.argv[1:]))
-else:
-    # This is the first instance.
-    # Optionally wait for forwarded args:
-    data = single_instance.recv(1000)
+def main() -> None:
+    app_id: str = "my-company-my-app"
+    if not single_instance.acquire(app_id):
+        # Another instance is running: hand it our arguments and exit.
+        single_instance.send(app_id, " ".join(sys.argv[1:]))
+        return
+    # First instance. Wait up to 30 s for another one (Linux waits without limit).
+    data: str = single_instance.recv(i64(30000))
     if data != "":
-        print("forwarded:", data)
-
-    # ... run the app ...
-
+        print("forwarded: " + data)
     single_instance.release()
+
+main()
 ```
 
-## API
+```
+daomai run --path tigr-single-instance --path tigr-single-instance/single_instance/windows --path tigr-win32 app.tg
+```
 
-### `acquire(app_id: str) -> bool`
-Try to become the single instance for `app_id`. Returns `True` when this process is first. The lock is held until `release()`.
+## Imports
 
-`app_id` should be a stable ASCII string such as `"my-company-my-app"`. On Windows it becomes the name of a Global mutex and a named pipe; on Linux it becomes a lock file under `/tmp` and an abstract-namespace socket.
+| Import | Gives | Page |
+|---|---|---|
+| `single_instance` | `acquire`, `release` | [Locking](single_instance/docs/locking.md) |
+| `single_instance` | `send`, `recv` | [Forwarding data](single_instance/docs/forwarding.md) |
 
-### `release() -> None`
-Release the lock and all IPC resources. Safe to call even when `acquire` was never called.
-
-### `send(app_id: str, data: str) -> bool`
-Send `data` to the running first instance of `app_id`. Returns `True` when delivered. Call after `acquire` returned `False`.
-
-### `recv(timeout_ms: i64) -> str`
-Receive data forwarded by a second instance. Blocks up to `timeout_ms` milliseconds; pass `-1` to wait indefinitely. Returns `""` on timeout or error. Call only in the first instance.
-
-## Platform support
-
-| Platform | Status |
-|----------|--------|
-| Windows x64 | ✅ |
-| Linux x64 | ✅ |
-| Android ARM64 | ❌ |
-
-## License
-MIT or Apache-2.0 — see LICENSE files.
+Full index: [single_instance/docs/README.md](single_instance/docs/README.md). Licence: [MIT](single_instance/LICENSE-MIT) or [Apache-2.0](single_instance/LICENSE-APACHE).

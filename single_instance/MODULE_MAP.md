@@ -22,3 +22,5 @@ Distribution `tigr-single-instance` exposes `import single_instance`.
 
 - `tigr-win32` (Windows x64 target only): `win32.errors` and `win32.text`.
 - No dependencies on Linux (uses libc directly).
+
+Paths are relative to the repository root. Known differences between the targets: [docs/platforms.md](docs/platforms.md).

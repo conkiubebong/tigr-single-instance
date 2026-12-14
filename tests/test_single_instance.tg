@@ -1,7 +1,9 @@
 """Tests for tigr-single-instance.
 
 Run:
-    daomai run tests\\test_single_instance.tg
+    daomai run --path . --path single_instance/windows --path ../tigr-win32 tests/test_single_instance.tg
+
+On Linux, recv() has no timeout, so check 4 blocks there.
 
 Checks:
   1. acquire() returns True on the first call.
@@ -55,8 +57,7 @@ def main() -> None:
     #    second process here, we test that send() fails gracefully when no receiver
     #    is ready (timeout scenario) and that recv() returns "" on a timeout.
     #
-    #    The IPC correctness is covered by the smoke test (tests/smoke_ipc.tg)
-    #    which spawns a child process.
+    #    This file does not test delivery between two processes.
     recv_result: str = single_instance.recv(i64(10))
     # With nobody sending, recv should return "" after a short wait.
     check(recv_result == "", "recv() returns empty string when no sender (timeout)")
