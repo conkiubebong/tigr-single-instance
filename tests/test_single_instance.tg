@@ -1,7 +1,7 @@
-"""Tests for tigr-single-instance.
+"""Tests for tigr_single_instance.
 
 Run:
-    daomai run --path . --path single_instance/windows --path ../tigr-win32 tests/test_single_instance.tg
+    daomai run --path . --path single_instance/windows --path ../tigr_win32 tests/test_single_instance.tg
 
 On Linux, recv() has no timeout, so check 4 blocks there.
 
@@ -30,7 +30,7 @@ def check(ok: bool, what: str) -> None:
 
 
 def main() -> None:
-    app_id: str = "tigr-single-instance-test-20261212"
+    app_id: str = "tigr_single_instance-test-20261212"
 
     # 1. First acquire should succeed.
     first: bool = single_instance.acquire(app_id)

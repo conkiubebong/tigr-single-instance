@@ -1,4 +1,4 @@
-"""tigr-single-instance: ensure an application runs only once and forward arguments.
+"""tigr_single_instance: ensure an application runs only once and forward arguments.
 
 Ported from the `single-instance` Rust crate (MIT, https://github.com/WLBF/single-instance).
 Platform backends (resolved by DaoMai from the windows/ or linux/ shim directory):
