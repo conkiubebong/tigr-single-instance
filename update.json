@@ -1,6 +1,10 @@
 {
   "name": "tigr_single_instance",
   "description": "Single-instance guard: ensure an app runs only once and forward args to the running instance.",
+  "summary": "Keep only one instance of an app running and forward arguments to the first one: named mutex and pipe on Windows, different mechanism on Linux.",
+  "domain": "system-os",
+  "use_when": "Use it to prevent duplicate app launches and pass command-line args to the running instance; forwarding differs per platform.",
+  "keywords": ["single instance", "mutex", "named pipe", "singleton", "lock", "forward args", "ipc"],
   "latest": "v0.1.0",
   "versions": {
     "v0.1.0": {
