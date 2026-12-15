@@ -1,5 +1,5 @@
 {
-  "name": "tigr-single-instance",
+  "name": "tigr_single_instance",
   "description": "Single-instance guard: ensure an app runs only once and forward args to the running instance.",
   "imports": [
     "single_instance"

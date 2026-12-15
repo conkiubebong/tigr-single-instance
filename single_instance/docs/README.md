@@ -8,18 +8,18 @@
 
 The platform backend is a file in `single_instance/windows/` or `single_instance/linux/`. DaoMai does not pick the folder by itself, so pass the one for your target with `--path`. Without it the build fails with ``module `single_platform` not found``.
 
-From clones of this repository and of `tigr-win32` (Windows only) next to your program:
+From clones of this repository and of `tigr_win32` (Windows only) next to your program:
 
 ```
-daomai run --path tigr-single-instance --path tigr-single-instance/single_instance/windows --path tigr-win32 app.tg
+daomai run --path tigr_single_instance --path tigr_single_instance/single_instance/windows --path tigr_win32 app.tg
 ```
 
 For Linux x64:
 
 ```
-daomai build --target linux-x64 --path tigr-single-instance --path tigr-single-instance/single_instance/linux app.tg -o app
+daomai build --target linux-x64 --path tigr_single_instance --path tigr_single_instance/single_instance/linux app.tg -o app
 ```
 
-With the module under `modules/tigr-single-instance/`, only the backend folder is needed: `--path modules/tigr-single-instance/single_instance/windows`.
+With the module under `modules/tigr_single_instance/`, only the backend folder is needed: `--path modules/tigr_single_instance/single_instance/windows`.
 
 The [module map](../MODULE_MAP.md) lists which file owns what.

@@ -2,7 +2,7 @@
 
 ## Capabilities
 
-Distribution `tigr-single-instance` exposes `import single_instance`.
+Distribution `tigr_single_instance` exposes `import single_instance`.
 
 | Capability | Public API | Verified targets |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Distribution `tigr-single-instance` exposes `import single_instance`.
 
 ## Dependencies
 
-- `tigr-win32` (Windows x64 target only): `win32.errors` and `win32.text`.
+- `tigr_win32` (Windows x64 target only): `win32.errors` and `win32.text`.
 - No dependencies on Linux (uses libc directly).
 
 Paths are relative to the repository root. Known differences between the targets: [docs/platforms.md](docs/platforms.md).

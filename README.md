@@ -1,4 +1,4 @@
-# tigr-single-instance
+# tigr_single_instance
 
 Keep only one instance of an application running, and forward data (for example command-line arguments) from a later instance to the first one. Windows x64 uses a named mutex and a named pipe; Linux x64 uses `flock` and a UNIX socket. Port of the `single-instance` Rust crate.
 
@@ -7,10 +7,10 @@ Read [the platform notes](single_instance/docs/platforms.md) before relying on f
 ## Install
 
 ```
-daomai install tigr-single-instance
+daomai install tigr_single_instance
 ```
 
-This command currently fails: the v0.1.0 release has no downloadable package. Until it does, clone this repository (and `tigr-win32` for Windows) and point `--path` at it, as shown in [Getting started](single_instance/docs/README.md#running-a-program).
+This command currently fails: the v0.1.0 release has no downloadable package. Until it does, clone this repository (and `tigr_win32` for Windows) and point `--path` at it, as shown in [Getting started](single_instance/docs/README.md#running-a-program).
 
 ## Quick start
 
@@ -34,7 +34,7 @@ main()
 ```
 
 ```
-daomai run --path tigr-single-instance --path tigr-single-instance/single_instance/windows --path tigr-win32 app.tg
+daomai run --path tigr_single_instance --path tigr_single_instance/single_instance/windows --path tigr_win32 app.tg
 ```
 
 ## Imports
